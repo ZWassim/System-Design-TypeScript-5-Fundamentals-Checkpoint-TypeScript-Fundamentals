@@ -1,0 +1,187 @@
+// bot.js - Slack Bot using Bolt framework
+
+const { App, LogLevel } = require('@slack/bolt');
+
+// Initialize your Slack app with the token from Step 1
+const app = new App({
+    token: process.env.SLACK_BOT_TOKEN, // Your Bot User OAuth Token
+    signingSecret: process.env.SLACK_SIGNING_SECRET, // Your Signing Secret from Basic Info
+    socketMode: true, // Use Socket Mode (easier for development)
+    appToken: process.env.SLACK_APP_TOKEN, // App-Level Token (starts with xapp-)
+    logLevel: LogLevel.DEBUG, // Optional: for detailed logging
+});
+
+// Store message logs (in production, you'd use a database)
+const messageLogs = [];
+
+// Function to log messages
+function logMessage(message, channel, user, timestamp) {
+    const logEntry = {
+        timestamp: new Date().toISOString(),
+        channel: channel,
+        user: user,
+        message: message,
+        slackTimestamp: timestamp
+    };
+    
+    messageLogs.push(logEntry);
+    console.log(`[LOG] Channel: ${channel} | User: ${user} | Message: ${message}`);
+    
+    // Keep only last 100 messages to avoid memory issues
+    if (messageLogs.length > 100) {
+        messageLogs.shift();
+    }
+    
+    return logEntry;
+}
+
+// Command handler for /hello command
+app.command('/hello', async ({ command, ack, say }) => {
+    try {
+        // Acknowledge the command request
+        await ack();
+        
+        // Get the user who triggered the command
+        const userName = command.user_name;
+        const userId = command.user_id;
+        
+        // Respond with a friendly greeting
+        await say({
+            text: `Hello ${userName}! 👋 Welcome to the Slack Bot!`,
+            blocks: [
+                {
+                    type: "section",
+                    text: {
+                        type: "mrkdwn",
+                        text: `Hello <@${userId}>! 👋 Welcome to the Slack Bot!`
+                    }
+                },
+                {
+                    type: "context",
+                    elements: [
+                        {
+                            type: "mrkdwn",
+                            text: "I'm here to help and log all messages in this channel."
+                        }
+                    ]
+                }
+            ]
+        });
+        
+        // Log the command usage
+        logMessage(`/hello command triggered`, command.channel_id, userId, command.ts);
+        
+    } catch (error) {
+        console.error('Error handling /hello command:', error);
+    }
+});
+
+// Listen for all messages in channels where the bot is present
+app.message(async ({ message, say, client }) => {
+    try {
+        // Skip messages from the bot itself to avoid loops
+        if (message.bot_id || message.subtype === 'bot_message') {
+            return;
+        }
+        
+        // Log the message
+        logMessage(
+            message.text || '[No text content]', 
+            message.channel, 
+            message.user || '[Unknown user]',
+            message.ts
+        );
+        
+        // Check if the message contains "help" (case insensitive)
+        if (message.text && message.text.toLowerCase().includes('help')) {
+            await say({
+                text: "I can help you! Try using `/hello` command or just chat with me!",
+                thread_ts: message.ts // Reply in thread
+            });
+        }
+        
+        // Check if the message is mentioning the bot
+        if (message.text && message.text.includes('<@') && message.text.includes('>')) {
+            // Simple mention detection - you can expand this
+            await client.chat.postEphemeral({
+                channel: message.channel,
+                user: message.user,
+                text: "Thanks for mentioning me! Use `/hello` for a proper greeting! 👋"
+            });
+        }
+        
+    } catch (error) {
+        console.error('Error processing message:', error);
+    }
+});
+
+// Listen for app_mention events (explicit bot mentions)
+app.event('app_mention', async ({ event, client, say }) => {
+    try {
+        console.log(`Bot was mentioned by ${event.user} in channel ${event.channel}`);
+        
+        await say({
+            text: `Hi <@${event.user}>! Thanks for mentioning me. Try the \`/hello\` command for a special greeting!`,
+            thread_ts: event.ts
+        });
+        
+        // Log the mention
+        logMessage(`Bot mention: ${event.text}`, event.channel, event.user, event.ts);
+        
+    } catch (error) {
+        console.error('Error handling app_mention:', error);
+    }
+});
+
+// Start the app
+(async () => {
+    try {
+        // Start the app
+        await app.start(process.env.PORT || 3000);
+        console.log('⚡️ Slack Bot is running and ready!');
+        console.log('📝 Bot is listening for:');
+        console.log('   - /hello commands');
+        console.log('   - All channel messages (logging)');
+        console.log('   - Bot mentions');
+        console.log('   - Messages containing "help"');
+        
+        // Display startup information
+        console.log('\n🤖 Bot Features:');
+        console.log('✅ Responds to /hello command');
+        console.log('✅ Logs all messages from channels');
+        console.log('✅ Replies to messages containing "help"');
+        console.log('✅ Responds to bot mentions');
+        
+    } catch (error) {
+        console.error('Failed to start Slack bot:', error);
+    }
+})();
+
+// Optional: API endpoint to get message logs (for debugging)
+const express = require('express');
+const app_express = express();
+
+app_express.get('/logs', (req, res) => {
+    res.json({
+        totalMessages: messageLogs.length,
+        logs: messageLogs
+    });
+});
+
+app_express.get('/health', (req, res) => {
+    res.json({ status: 'healthy', timestamp: new Date().toISOString() });
+});
+
+// Start the express server for logs endpoint
+const PORT = process.env.LOG_PORT || 3001;
+app_express.listen(PORT, () => {
+    console.log(`📊 Log API running on http://localhost:${PORT}`);
+    console.log(`   - GET /logs - View all message logs`);
+    console.log(`   - GET /health - Health check`);
+});
+
+// Handle graceful shutdown
+process.on('SIGINT', () => {
+    console.log('\n👋 Shutting down Slack bot...');
+    process.exit(0);
+});
